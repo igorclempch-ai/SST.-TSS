@@ -1,59 +1,70 @@
 import io
-import os
-import tempfile
-import pyttsx3
+from gtts import gTTS
 import streamlit as st
+from faster_whisper import WhisperModel
 
-st.set_page_config(page_title="Texto para Áudio (TTS)", layout="centered")
+st.set_page_config(page_title="Áudio ↔ Texto", layout="centered")
 
-def listar_vozes():
-    engine = pyttsx3.init()
-    vozes = engine.getProperty("voices")
-    engine.stop()
-    return {v.name: v.id for v in vozes}
+@st.cache_resource
+def load_whisper():
+    # Use "tiny" caso o plano gratuito do Render limite a memória RAM
+    return WhisperModel("base", device="cpu", compute_type="int8")
 
-def gerar_audio_wav(texto, voice_id, velocidade):
-    engine = pyttsx3.init()
-    engine.setProperty("voice", voice_id)
-    engine.setProperty("rate", velocidade)
+whisper_model = load_whisper()
 
-    # Salva temporariamente em WAV para o player do navegador reproduzir
-    with tempfile.NamedTemporaryFile(delete=False, suffix=".wav") as tmp:
-        caminho_temp = tmp.name
+def transcrever_audio(audio_bytes):
+    buffer = io.BytesIO(audio_bytes)
+    segmentos, _ = whisper_model.transcribe(buffer, language="pt", beam_size=1)
+    return " ".join([seg.text for seg in segmentos]).strip()
 
-    engine.save_to_file(texto, caminho_temp)
-    engine.runAndWait()
-    engine.stop()
+def gerar_audio_mp3(texto, lento=False):
+    tts = gTTS(text=texto, lang="pt", slow=lento)
+    buffer = io.BytesIO()
+    tts.write_to_fp(buffer)
+    buffer.seek(0)
+    return buffer.read()
 
-    with open(caminho_temp, "rb") as f:
-        audio_bytes = f.read()
+# --- INTERFACE NA MESMA TELA ---
+st.title("🎙️ Áudio para Texto e Texto para Áudio")
 
-    os.remove(caminho_temp)
-    return audio_bytes
+# 1. ÁUDIO PARA TEXTO
+st.header("1. Áudio para Texto")
+audio_gravado = st.audio_input("Grave sua voz:")
+arquivo_audio = st.file_uploader("Ou envie um arquivo de áudio", type=["wav", "mp3", "m4a", "ogg"])
+fonte_audio = audio_gravado or arquivo_audio
 
-# --- INTERFACE ---
-st.title("🔊 Conversor de Texto para Áudio")
+texto_transcrito = ""
+if fonte_audio is not None and st.button("📝 Transcrever Áudio"):
+    with st.spinner("Transcrevendo..."):
+        texto_transcrito = transcrever_audio(fonte_audio.getvalue())
+        if texto_transcrito:
+            st.success("Texto transcrito:")
+            st.write(texto_transcrito)
+        else:
+            st.warning("Nenhuma fala foi detectada no áudio.")
 
-vozes_disponiveis = listar_vozes()
-voz_selecionada = st.selectbox("Selecione a voz do sistema:", list(vozes_disponiveis.keys()))
-velocidade = st.slider("Velocidade da fala (palavras/min)", min_value=100, max_value=300, value=180)
-texto_usuario = st.text_area("Digite o texto que deseja ouvir:", height=150, placeholder="Ex: Olá, seu chamado foi registrado com sucesso.")
+st.divider()
+
+# 2. TEXTO PARA ÁUDIO
+st.header("2. Texto para Áudio")
+velocidade_lenta = st.checkbox("Fala mais pausada (lenta)")
+texto_usuario = st.text_area(
+    "Digite o texto para ouvir:",
+    value=texto_transcrito,
+    height=130,
+    placeholder="Digite aqui ou use o texto transcrito acima..."
+)
 
 if st.button("▶️ Gerar e Reproduzir Áudio"):
     if not texto_usuario.strip():
         st.warning("Digite algum texto antes de reproduzir.")
     else:
-        with st.spinner("Sintetizando voz..."):
-            audio_wav = gerar_audio_wav(
-                texto=texto_usuario,
-                voice_id=vozes_disponiveis[voz_selecionada],
-                velocidade=velocidade
-            )
-            st.audio(audio_wav, format="audio/wav", autoplay=True)
+        with st.spinner("Gerando áudio..."):
+            audio_mp3 = gerar_audio_mp3(texto_usuario, lento=velocidade_lenta)
+            st.audio(audio_mp3, format="audio/mp3", autoplay=True)
             st.download_button(
-                label="⬇️ Baixar áudio (.wav)",
-                data=audio_wav,
-                file_name="voz_sintetizada.wav",
-                mime="audio/wav"
+                label="⬇️ Baixar áudio (.mp3)",
+                data=audio_mp3,
+                file_name="voz_sintetizada.mp3",
+                mime="audio/mp3"
             )
-
